@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>家計管理</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.6 "Hiragino Sans","Yu Gothic UI","Noto Sans JP",system-ui,sans-serif;background:#f3f6fb;color:#12233d;display:flex;min-height:100vh}
+#nav{width:200px;background:#0f2a4a;color:#fff;padding:16px 10px;flex:none}#nav h1{font-size:17px;margin:0 8px 14px}
+#nav button{display:block;width:100%;text-align:left;background:none;border:0;color:#c8d6ee;padding:10px 12px;border-radius:6px;font:inherit;cursor:pointer}#nav button.on{background:#2563eb;color:#fff}
+main{flex:1;padding:18px;max-width:1000px;min-width:0}h3{margin:0 0 8px;font-size:16px}
+.card{background:#fff;border:1px solid #dbe3ef;border-radius:8px;padding:14px 16px;margin:0 0 14px}
+.kp{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}.kp b{display:block;font-size:24px}.kp span{color:#5a6b86;font-size:13px}
+table{width:100%;border-collapse:collapse}th,td{padding:6px 8px;border-bottom:1px solid #e6ecf5;text-align:left;white-space:nowrap}.r{text-align:right}.tw{overflow-x:auto}
+input,select{font:inherit;padding:6px 8px;border:1px solid #c5d0e2;border-radius:6px;background:#fff;color:inherit;max-width:100%}
+button.b{font:inherit;padding:6px 14px;border:1px solid #2563eb;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer}button.g{background:#fff;color:#2563eb}
+.fg{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}.fg label{display:block;font-size:13px;color:#5a6b86}.fg input,.fg select{width:100%}
+.bar{height:10px;border-radius:5px}.warn{background:#fff4d6;border-color:#e0b84c}.bad{background:#fde7e4;border-color:#c23a2b}.ok{color:#17803f}.ng{color:#c23a2b}
+@media(max-width:720px){body{display:block}#nav{width:auto;display:flex;flex-wrap:wrap;gap:4px;padding:8px}#nav h1{display:none}#nav button{width:auto}main{padding:10px}}
+</style></head><body><aside id="nav"></aside><main id="app"></main>
+<script>
+const VER='2.0',SCHEMA=1,S4=['tx','cards','stores','cats'],ALL=[...S4,'meta'];
+const $=s=>document.querySelector(s),uid=()=>crypto.randomUUID(),norm=s=>String(s).normalize('NFKC');
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const iso=()=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const yen=n=>(n<0?'−':'')+'¥'+Math.abs(n).toLocaleString('ja-JP'),loc=t=>new Date(t).toLocaleString('ja-JP');
+const sha=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(b=>b.toString(16).padStart(2,'0')).join('');
+const D={tx:[],cards:[],stores:[],cats:[],meta:[]},ST={v:'dash',m:iso().slice(0,7),edit:null,trash:false,pend:null,res:null,mst:{},msg:''};
+const mg=id=>D.meta.find(x=>x.id===id);
+let db;
+const run=(st,mode,fn)=>new Promise((ok,ng)=>{const n=[].concat(st),t=db.transaction(n,mode),o={};n.forEach(x=>o[x]=t.objectStore(x));let q;try{q=fn(o)}catch(e){try{t.abort()}catch(_){}return ng(e)}t.oncomplete=()=>ok(q&&'result' in q?q.result:q);t.onabort=()=>ng(t.error||new Error('中断されました'))});
+const load=async()=>{for(const s of ALL)D[s]=await run(s,'readonly',o=>o[s].getAll())};
+async function put(s,x){x.ua=Date.now();await run(s,'readwrite',o=>o[s].put(x));const i=D[s].findIndex(y=>y.id===x.id);i<0?D[s].push(x):D[s][i]=x;if(s!=='meta'){const b=mg('backup')||{id:'backup',t:0,chg:0};b.chg++;await put('meta',b)}}
+/* ---- 集計・計算（画面から独立した関数） ---- */
+const act=()=>D.tx.filter(x=>!x.da),sg=x=>x.type==='refund'?-x.amount:x.amount,sum=a=>a.reduce((s,x)=>s+sg(x),0);
+const grp=(a,k)=>{const m={};a.forEach(x=>{const y=k(x);m[y]=(m[y]||0)+sg(x)});return m};
+function billDate(d,c){if(!c||!/^\d{4}-\d{2}-\d{2}$/.test(d))return'';let[y,m,dd]=d.split('-').map(Number);const E=(Y,M)=>new Date(Y,M,0).getDate();if(dd>(c.closing||E(y,m)))m++;m+=+c.off;y+=Math.floor((m-1)/12);m=(m-1)%12+1;const p=Math.min(c.pay||E(y,m),E(y,m));return y+'-'+String(m).padStart(2,'0')+'-'+String(p).padStart(2,'0')}
+function integrity(d){const p=[],ids={};S4.forEach(s=>{const seen=new Set();(d[s]||[]).forEach(x=>{if(!x.id||seen.has(x.id))p.push(s+'のID重複/欠落');seen.add(x.id)});ids[s]=seen});
+ (d.tx||[]).forEach(x=>{const w=x.date+' '+x.amount;if(!/^\d{4}-\d{2}-\d{2}$/.test(x.date)||isNaN(new Date(x.date)))p.push('日付不正 '+w);if(!Number.isInteger(x.amount)||x.amount<=0)p.push('金額不正 '+w);if(!['credit','cash'].includes(x.pm))p.push('決済方法不正 '+w);if(x.pm==='credit'&&!ids.cards.has(x.cardId))p.push('カード参照切れ '+w);if(!ids.stores.has(x.storeId))p.push('店舗参照切れ '+w);if(!ids.cats.has(x.catId))p.push('用途参照切れ '+w);if(x.refundOfId&&!ids.tx.has(x.refundOfId))p.push('返金元参照切れ '+w)});return p}
+function diag(){const r=[],t=(n,a,b)=>{const ok=JSON.stringify(a)===JSON.stringify(b);r.push({n,ok,m:ok?JSON.stringify(a):JSON.stringify(a)+' ≠ 期待 '+JSON.stringify(b)})},C=(closing,pay,off)=>({closing,pay,off});
+ t('引落日: 15日締め翌月10日・15日利用',billDate('2026-12-15',C(15,10,1)),'2027-01-10');t('同・16日利用',billDate('2026-12-16',C(15,10,1)),'2027-02-10');
+ t('末日締め翌月27日・12/31',billDate('2026-12-31',C(0,27,1)),'2027-01-27');t('同・1/1',billDate('2027-01-01',C(0,27,1)),'2027-02-27');
+ t('うるう年 末日締め翌月末日',billDate('2028-01-31',C(0,0,1)),'2028-02-29');t('31日払い・30日の月',billDate('2026-03-10',C(15,31,1)),'2026-04-30');
+ const f=[{amount:1000,type:'expense',catId:'a'},{amount:2000,type:'expense',catId:'b'},{amount:500,type:'refund',catId:'a'},{amount:9999,type:'expense',catId:'a',da:1}].filter(x=>!x.da);
+ t('集計: 返金を控除・削除分を除外',sum(f),2500);t('集計: 用途別',grp(f,x=>x.catId),{a:500,b:2000});
+ const a=act(),T=sum(a);[['用途別',x=>x.catId],['カード別',x=>x.cardId||'cash'],['月別',x=>x.date.slice(0,7)]].forEach(([n,k])=>t('実データ: '+n+'の合計＝総額',Object.values(grp(a,k)).reduce((s,v)=>s+v,0),T));
+ const p=integrity(D);r.push({n:'実データ: 参照・金額・日付の整合性',ok:!p.length,m:p.length?p.slice(0,5).join(' / '):'問題なし'});return r}
+/* ---- 起動 ---- */
+const CATS=['食料品','日用品','衣料品','外食','交通費','光熱費・通信費','医療・健康','娯楽','教育・書籍','投資','その他'],COL=['#2563eb','#16a34a','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#ec4899','#84cc16','#f97316','#64748b','#94a3b8'];
+async function init(){db=await new Promise((ok,ng)=>{const r=indexedDB.open('kakei-app-main',1);r.onupgradeneeded=()=>ALL.forEach(s=>r.result.createObjectStore(s,{keyPath:'id'}));r.onsuccess=()=>ok(r.result);r.onerror=()=>ng(r.error)});
+ await load();const m=mg('schema');
+ if(m&&m.v>SCHEMA){document.body.innerHTML='<main><div class="card bad">保存データが、より新しい版のアプリで作られています。このアプリでは開けません。最新版を開いてください（データは変更していません）。</div></main>';return}
+ if(!m){for(let i=0;i<CATS.length;i++)await put('cats',{id:uid(),name:CATS[i],color:COL[i],active:true});await put('meta',{id:'schema',v:SCHEMA});await put('meta',{id:'backup',t:0,chg:0})}
+ else if(m.v<SCHEMA){await snap('構造更新前');await put('meta',{id:'schema',v:SCHEMA})}
+ if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().then(v=>{ST.pst=v;render()}).catch(()=>{});render()}
+/* ---- バックアップ・復元 ---- */
+async function exportJson(){const data={cards:D.cards,stores:D.stores,cats:D.cats,tx:D.tx};return JSON.stringify({app:'kakei-app',schema:SCHEMA,at:Date.now(),summary:{tx:D.tx.length,net:sum(act()),hash:await sha(JSON.stringify(data))},data})}
+const snap=async r=>put('meta',{id:'snap',t:Date.now(),reason:r,json:await exportJson()});
+async function bk(copy){const js=await exportJson();if(copy){try{await navigator.clipboard.writeText(js)}catch(e){return alert('コピーできませんでした: '+e.name)}}else{const a=document.createElement('a'),d=new Date();a.href=URL.createObjectURL(new Blob([js],{type:'application/json'}));a.download='kakei-backup-'+iso().replace(/-/g,'')+'-'+String(d.getHours()).padStart(2,'0')+String(d.getMinutes()).padStart(2,'0')+'.json';document.body.appendChild(a);a.click();a.remove()}await put('meta',{id:'backup',t:Date.now(),chg:0})}
+async function readBk(f){ST.res=null;ST.pend=null;try{const p=JSON.parse(await f.text());if(p.app!=='kakei-app'||!p.data||!p.summary)throw new Error('このアプリのバックアップではありません');if(p.schema>SCHEMA)throw new Error('新しい版のバックアップです。アプリを更新してください');S4.forEach(s=>{if(!Array.isArray(p.data[s]))throw new Error(s+'がありません')});if(await sha(JSON.stringify(p.data))!==p.summary.hash)throw new Error('ファイルが壊れているか、編集されています');const pr=integrity(p.data);if(pr.length)throw new Error('内容に問題があります: '+pr.slice(0,3).join(' / '));ST.pend=p}catch(e){ST.res={ok:false,m:'読み込めません: '+e.message}}render()}
+async function doRestore(mode){const p=ST.pend,d=p.data;await snap(mode==='replace'?'全置き換え前':'統合前');
+ try{await run(S4,'readwrite',o=>{if(mode==='replace')S4.forEach(s=>o[s].clear());S4.forEach(s=>d[s].forEach(x=>{if(mode==='merge'){const c=D[s].find(y=>y.id===x.id);if(c&&c.ua>=x.ua)return}o[s].put(x)}))})}catch(e){ST.res={ok:false,m:'復元に失敗しました。元のデータは変更されていません: '+e.message};return}
+ await load();let ok=true,m='復元しました。';if(mode==='replace'){ok=D.tx.length===p.data.tx.length&&sum(act())===p.summary.net;m+=ok?'件数・合計がバックアップと一致しました。':'⚠件数または合計が一致しません。「この状態に戻す」で元に戻せます。'}
+ ST.res={ok:ok&&!diag().some(x=>!x.ok),m};ST.pend=null}
+/* ---- 画面 ---- */
+const prevM=m=>{let[y,n]=m.split('-').map(Number);n--;if(!n){n=12;y--}return y+'-'+String(n).padStart(2,'0')},nextM=m=>{let[y,n]=m.split('-').map(Number);n++;if(n>12){n=1;y++}return y+'-'+String(n).padStart(2,'0')};
+const mnav=()=>`<p><button class="b g" data-m="-1">←</button> <input type="month" id="mm" value="${ST.m}"> <button class="b g" data-m="1">→</button></p>`;
+const nmOf=(L,id)=>(L.find(x=>x.id===id)||{}).name||'';
+function banner(){const b=mg('backup')||{t:0,chg:0},d=b.t?Math.floor((Date.now()-b.t)/864e5):0;let h='';
+ if(diag().some(x=>!x.ok))h+='<div class="card bad">データ診断で問題が見つかりました。<button class="b g" data-go="data">確認する</button></div>';
+ if(D.tx.length&&(!b.t||d>=14||b.chg>=30))h+=`<div class="card warn">バックアップを取りましょう（${b.t?'最終 '+loc(b.t)+'、以降の変更 '+b.chg+'件':'まだ一度も取っていません'}） <button class="b" data-go="data">データ管理へ</button></div>`;return h}
+function vDash(){const a=act(),m=ST.m,cur=a.filter(x=>x.date.startsWith(m)),tot=sum(cur),y=m.slice(0,4),ytd=sum(a.filter(x=>x.date.slice(0,4)===y&&x.date.slice(0,7)<=m)),n=+m.slice(5),pt=sum(a.filter(x=>x.date.startsWith(prevM(m)))),df=tot-pt;
+ const bars=(g,nm,col)=>{const e=Object.entries(g).sort((x,z)=>z[1]-x[1]),mx=Math.max(1,...e.map(x=>x[1]));return e.length?e.map(([k,v])=>`<div style="margin:8px 0"><div style="display:flex;justify-content:space-between"><span>${esc(nm(k))}</span><b>${yen(v)}</b></div><div class="bar" style="width:${Math.max(1,v/mx*100)}%;background:${col(k)}"></div></div>`).join(''):'<p>この月の明細はありません。</p>'};
+ const cc=id=>(D.cats.find(c=>c.id===id)||{}).color||'#999',kn=id=>id==='cash'?'現金':nmOf(D.cards,id)||'不明',kc=id=>id==='cash'?'#64748b':(D.cards.find(c=>c.id===id)||{}).color||'#2563eb';
+ return mnav()+`<div class="kp card"><div><span>当月の総支出</span><b>${yen(tot)}</b></div><div><span>年初来の累計</span><b>${yen(ytd)}</b></div><div><span>月平均（年初から${n}か月）</span><b>${yen(Math.round(ytd/n))}</b></div><div><span>前月比</span><b>${df>0?'+':''}${yen(df)}</b><span>${pt?(df/pt*100).toFixed(1)+'%':'前月が0円のため —'}</span></div></div><div class="card"><h3>用途別</h3>${bars(grp(cur,x=>x.catId),id=>nmOf(D.cats,id)||'不明',cc)}</div><div class="card"><h3>カード別（現金を含む）</h3>${bars(grp(cur,x=>x.cardId||'cash'),kn,kc)}</div>`}
+function vTx(){const e=ST.edit||{},cs=D.cards.filter(c=>c.active||c.id===e.cardId),last=(mg('last')||{}).cardId,pm=e.pm||'credit',cid=e.cardId||last||'',st=D.stores.find(s=>s.id===e.storeId),fr={},msg=ST.msg;ST.msg='';
+ D.tx.forEach(x=>fr[x.storeId]=(fr[x.storeId]||0)+1);const sl=D.stores.filter(s=>s.active).sort((a,b)=>(fr[b.id]||0)-(fr[a.id]||0)),opt=(a,sel)=>a.map(x=>`<option value="${x.id}"${x.id===sel?' selected':''}>${esc(x.name)}</option>`).join('');
+ const b0=e.bill||(!ST.edit&&cid?billDate(iso(),D.cards.find(c=>c.id===cid)):'');
+ const form=`<form id="tf" class="card"><h3>${ST.edit?'明細を編集':'明細を登録'}</h3><div class="fg"><div><label>利用日</label><input type="date" name="date" value="${e.date||iso()}" required></div><div><label>決済方法</label><select name="pm"><option value="credit"${pm==='credit'?' selected':''}>クレジットカード</option><option value="cash"${pm==='cash'?' selected':''}>現金</option></select></div><div><label>カード</label><select name="card"><option value="">（選択）</option>${opt(cs,cid)}</select></div><div><label>使用場所（店舗）</label><input name="store" list="sl" value="${esc(st?st.name:'')}" required autocomplete="off"><datalist id="sl">${sl.map(s=>`<option value="${esc(s.name)}">`).join('')}</datalist></div><div><label>用途</label><select name="cat">${opt(D.cats.filter(c=>c.active||c.id===e.catId),e.catId)}</select></div><div><label>金額（円）</label><input name="amount" inputmode="numeric" value="${e.amount||''}" required></div><div><label>購入内容</label><input name="desc" value="${esc(e.desc)}"></div><div><label>引き落とし予定日（自動計算・修正可）</label><input type="date" name="bill" value="${b0}"${e.billManual?' data-m="1"':''}></div><div><label>メモ</label><input name="memo" value="${esc(e.memo)}"></div></div><p><button class="b">${ST.edit?'更新する':'登録する'}</button>${ST.edit?' <button type="button" class="b g" data-act="cancel">キャンセル</button>':''} <span class="ok">${esc(msg)}</span></p>${D.cards.length?'':'<p class="ng">クレジットカードで登録するには、先に「マスター」でカードを追加してください。</p>'}</form>`;
+ const rows=D.tx.filter(x=>ST.trash?x.da:(!x.da&&x.date.startsWith(ST.m))).sort((a,b)=>b.date.localeCompare(a.date)||b.ca-a.ca);
+ return form+`<div class="card"><div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><h3>${ST.trash?'ゴミ箱':'明細一覧'}</h3><button class="b g" data-act="trash">${ST.trash?'一覧に戻る':'ゴミ箱を見る'}</button></div>${ST.trash?'':mnav()}<div class="tw"><table><tr><th>日付</th><th>決済</th><th>店舗</th><th>用途</th><th>内容</th><th class="r">金額</th><th>引落予定</th><th></th></tr>${rows.map(x=>`<tr><td>${x.date}</td><td>${x.pm==='cash'?'現金':esc(nmOf(D.cards,x.cardId))}</td><td>${esc(nmOf(D.stores,x.storeId))}</td><td>${esc(nmOf(D.cats,x.catId))}</td><td>${esc(x.desc)}${x.type==='refund'?'（返金）':''}</td><td class="r">${yen(sg(x))}</td><td>${x.bill||'—'}${x.billManual?' ✎':''}</td><td>${ST.trash?`<button class="b g" data-act="restore" data-id="${x.id}">復元</button>`:`<button class="b g" data-act="edit" data-id="${x.id}">編集</button> <button class="b g" data-act="del" data-id="${x.id}">ゴミ箱へ</button>`}</td></tr>`).join('')||'<tr><td colspan="8">明細はありません。</td></tr>'}</table></div></div>`}
+function vMst(){const mf=k=>{const e=ST.mst[k]||{},cl=k!=='stores'?`<input name="color" type="color" value="${e.color||'#2563eb'}">`:'';return `<form class="mf" data-k="${k}" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center"><input name="name" placeholder="名前" value="${esc(e.name)}" required>${k==='cards'?`<label>締め日<input name="closing" type="number" min="0" max="31" value="${e.closing==null?15:e.closing}" style="width:70px"></label><label>引落日<input name="pay" type="number" min="0" max="31" value="${e.pay==null?10:e.pay}" style="width:70px"></label><select name="off">${['当月','翌月','翌々月'].map((t,i)=>`<option value="${i}"${(e.off==null?1:e.off)===i?' selected':''}>${t}</option>`).join('')}</select>`:''}${cl}<button class="b">${ST.mst[k]?'更新':'追加'}</button></form>`};
+ const sec=(k,t,x2)=>`<div class="card"><h3>${t}</h3><div class="tw"><table>${D[k].map(x=>`<tr><td>${esc(x.name)}${x2?x2(x):''}${x.active?'':' <i>（停止中）</i>'}</td><td class="r"><button class="b g" data-act="medit" data-k="${k}" data-id="${x.id}">編集</button> <button class="b g" data-act="mtog" data-k="${k}" data-id="${x.id}">${x.active?'停止':'再開'}</button></td></tr>`).join('')||'<tr><td>まだありません</td></tr>'}</table></div>${mf(k)}${k==='cards'?'<p style="font-size:12px;color:#5a6b86">締め日・引落日は 0 で「末日」。使用済みのマスターは削除せず、停止にします。</p>':''}</div>`;
+ return sec('cards','クレジットカード',x=>` 締め${x.closing||'末'}日・${['当月','翌月','翌々月'][x.off]}${x.pay||'末'}日払い`)+sec('stores','店舗（明細の登録時にも自動で追加されます）')+sec('cats','用途カテゴリー')}
+function restPrev(p){const d=p.data,cur=new Map(D.tx.map(x=>[x.id,x]));let add=0,upd=0,same=0;d.tx.forEach(x=>{const c=cur.get(x.id);!c?add++:x.ua>c.ua?upd++:same++});const only=D.tx.filter(x=>!d.tx.some(y=>y.id===x.id)).length;
+ return `<div class="card warn"><b>バックアップの内容（整合性チェック済み）</b><br>作成: ${loc(p.at)} / 明細 ${d.tx.length}件・カード ${d.cards.length}・店舗 ${d.stores.length}・用途 ${d.cats.length}<br>合計（返金控除・ゴミ箱除く）: ${yen(p.summary.net)}<br>現在との差（明細）: 追加 ${add}・更新 ${upd}・変更なし ${same}・現在のみ ${only}<br><label><input type="radio" name="rm" value="merge" checked> 統合（新しい方を採用。現在のみのデータは残る）</label><br><label><input type="radio" name="rm" value="replace"> 全置き換え（現在のデータを自動退避してから置き換え）</label><br><label><input type="checkbox" id="rok"> 内容を確認しました</label> <button class="b" data-act="rs">復元する</button></div>`}
+function vData(){const b=mg('backup')||{t:0,chg:0},sn=mg('snap');
+ return `<div class="card"><h3>バックアップ</h3><p>最終バックアップ: <b>${b.t?loc(b.t):'未実施'}</b>（以降の変更 ${b.chg}件）</p><button class="b" data-act="bk">ファイルに保存</button> <button class="b g" data-act="bkc">クリップボードにコピー</button><p style="font-size:12px;color:#5a6b86">保存後は、ダウンロードフォルダにファイルができたか確認してください。</p></div><div class="card"><h3>復元</h3><input type="file" id="rf" accept=".json">${ST.pend?restPrev(ST.pend):''}${ST.res?`<p class="${ST.res.ok?'ok':'ng'}">${esc(ST.res.m)}</p>`:''}${sn?`<p>直前の自動退避: ${loc(sn.t)}（${esc(sn.reason)}） <button class="b g" data-act="undo">この状態に戻す</button></p>`:''}</div><div class="card"><h3>データ診断</h3>${diag().map(x=>`<div class="${x.ok?'ok':'ng'}">${x.ok?'✓':'✗'} ${esc(x.n)} <small>${esc(x.m)}</small></div>`).join('')}</div><div class="card"><h3>保存の状態</h3><p>永続保存: ${ST.pst===true?'許可済み':'未許可（バックアップが重要です）'} / 明細 ${D.tx.length}件（ゴミ箱 ${D.tx.filter(x=>x.da).length}件） / データ構造 v${SCHEMA} / アプリ Ver ${VER}</p></div>`}
+function render(){$('#nav').innerHTML='<h1>家計管理</h1>'+[['dash','ダッシュボード'],['tx','明細'],['mst','マスター'],['data','データ管理']].map(([k,l])=>`<button data-go="${k}" class="${ST.v===k?'on':''}">${l}</button>`).join('')+`<p style="font-size:11px;color:#8da2c4;margin:14px 8px">Ver ${VER}</p>`;$('#app').innerHTML=banner()+({dash:vDash,tx:vTx,mst:vMst,data:vData})[ST.v]()}
+/* ---- 操作 ---- */
+document.addEventListener('click',async e=>{const b=e.target.closest('[data-go],[data-m],[data-act]');if(!b)return;const d=b.dataset,x=D.tx.find(y=>y.id===d.id);
+ try{if(d.go){ST.v=d.go;ST.res=null;ST.pend=null}else if(d.m){ST.m=d.m>0?nextM(ST.m):prevM(ST.m)}else switch(d.act){
+ case'edit':ST.edit=x;scrollTo(0,0);break;case'cancel':ST.edit=null;break;case'trash':ST.trash=!ST.trash;break;
+ case'del':await put('tx',{...x,da:Date.now()});break;case'restore':{const o={...x};delete o.da;await put('tx',o);break}
+ case'medit':ST.mst[d.k]=D[d.k].find(y=>y.id===d.id);break;case'mtog':{const o=D[d.k].find(y=>y.id===d.id);await put(d.k,{...o,active:!o.active});break}
+ case'bk':await bk(false);break;case'bkc':await bk(true);break;
+ case'rs':{if(!$('#rok').checked)return alert('「内容を確認しました」にチェックしてください');const mode=document.querySelector('[name=rm]:checked').value;if(mode==='replace'&&!confirm('現在のデータを、バックアップの内容で置き換えます（現在の状態は自動で退避されます）。よろしいですか？'))return;await doRestore(mode);break}
+ case'undo':if(!confirm('直前の自動退避の状態に戻します（現在の状態も退避されます）。よろしいですか？'))return;ST.pend=JSON.parse(mg('snap').json);await doRestore('replace');break}}catch(err){alert('処理に失敗しました（データは変更されていません）: '+err.message)}render()});
+document.addEventListener('change',e=>{const t=e.target;if(t.id==='mm'&&t.value){ST.m=t.value;render()}else if(t.id==='rf'&&t.files[0])readBk(t.files[0]);
+ else if(t.form&&t.form.id==='tf'&&['date','card','pm','store'].includes(t.name)){const f=t.form.elements;if(t.name==='store'&&!ST.edit){const s=D.stores.find(y=>y.name===norm(t.value).trim()),l=s&&D.tx.filter(y=>y.storeId===s.id&&!y.da).sort((a,b)=>b.ca-a.ca)[0];if(l)f.cat.value=l.catId}
+ if(!f.bill.dataset.m)f.bill.value=f.pm.value==='credit'?billDate(f.date.value,D.cards.find(c=>c.id===f.card.value)):''}});
+document.addEventListener('input',e=>{if(e.target.name==='bill')e.target.dataset.m='1'});
+document.addEventListener('submit',async e=>{e.preventDefault();const f=e.target;try{
+ if(f.id==='tf'){const v=n=>f.elements[n].value,pm=v('pm'),date=v('date'),amount=Number(norm(v('amount')).replace(/[,，\s]/g,'')),name=norm(v('store')).trim(),c=D.cards.find(x=>x.id===v('card'));
+  if(!Number.isInteger(amount)||amount<=0)return alert('金額は1円以上の整数で入力してください');if(pm==='credit'&&!c)return alert('カードを選択してください');if(!v('cat'))return alert('用途を選択してください');
+  let st=D.stores.find(x=>x.name===name);if(!st){st={id:uid(),name,sc:'',active:true,ca:Date.now()};await put('stores',st)}
+  const auto=pm==='credit'?billDate(date,c):'',bill=pm==='credit'?(v('bill')||auto):'',o=ST.edit?{...ST.edit}:{id:uid(),ca:Date.now(),type:'expense'};
+  Object.assign(o,{date,pm,cardId:pm==='credit'?c.id:'',storeId:st.id,catId:v('cat'),amount,desc:v('desc').trim(),memo:v('memo').trim(),bill,billManual:pm==='credit'&&bill!==auto});
+  await put('tx',o);if(pm==='credit')await put('meta',{id:'last',cardId:c.id});ST.msg=(ST.edit?'更新しました: ':'登録しました: ')+name+' '+yen(amount);ST.edit=null}
+ else if(f.classList.contains('mf')){const k=f.dataset.k,e0=ST.mst[k],g=n=>f.elements[n]?f.elements[n].value:'',name=norm(g('name')).trim();
+  if(D[k].some(x=>x.name===name&&(!e0||x.id!==e0.id)))return alert('同じ名前が既にあります');
+  const o=e0?{...e0}:{id:uid(),active:true,ca:Date.now()};o.name=name;if(k!=='stores')o.color=g('color');if(k==='cards'){o.closing=+g('closing');o.pay=+g('pay');o.off=+g('off')}
+  await put(k,o);ST.mst[k]=null}}catch(err){return alert('保存に失敗しました: '+err.message)}render()});
+init().catch(e=>{$('#app').innerHTML='<div class="card bad">アプリを開始できませんでした: '+esc(e.message)+'<br>ブラウザのプライベートモードや、サイトデータの設定を確認してください。</div>'});
+</script></body></html>
